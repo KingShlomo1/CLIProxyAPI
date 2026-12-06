@@ -68,3 +68,10 @@ Swarms realistically need the paid plan: several Claude processes plus Chromium 
 - **Also**: command palette (Cmd/Ctrl+K), timeline replay, pinned replies and files, usage chart, mascot moods, finish sound with a mute switch, and installable full-screen app (add to Home Screen).
 
 Not built yet: Gmail/Calendar/GitHub connectors (each needs its own sign-in and an approval step before it sends or changes anything), multiple user logins (each person would need their own Claude subscription and their own agent home), and web push (use ntfy for now).
+
+## The hive
+The Swarm tab shows a pixel field. The hive is home base and the queen is the lead agent (the mascot is her sidekick). Each sub-task is a hive with a health bar and one bee. A flying bee is working, a hovering one is waiting, a bee on its back beside a red hive has failed, and a finished task turns into a honey pot you can tap for its result. Tap any bee, hive or pot for the full card with live tool calls, Stop and Retry. The cards below the field stay as the detailed view.
+
+The bar is an estimate. The agent cannot know how far along it is, so the bar drops with each tool call and only empties when the task is done.
+
+**Hatch a bee** saves your own worker (name, job, colour, instructions, worker or drone). The lead sees your bees when it plans and can assign them by name; tap a bee chip to leave it out of the next swarm. Drones are for quick jobs and are capped at 30 steps and 5 minutes. Bees only write to their own folder under `swarm/<id>/`.

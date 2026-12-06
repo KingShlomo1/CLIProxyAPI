@@ -79,9 +79,10 @@ const { ROLES } = require('./roles.js');
 const DEFAULT_STEPS = parseInt(process.env.MAX_STEPS, 10) || 150;
 const DEFAULT_MINUTES = parseInt(process.env.MAX_MINUTES, 10) || 30;
 
-function systemPrompt({ role, project, useMemory }) {
+function systemPrompt({ role, instructions, project, useMemory }) {
   const parts = [];
   if (ROLES[role]) parts.push(ROLES[role]);
+  if (instructions) parts.push(String(instructions).slice(0, 2000));
   if (useMemory && project) {
     const mem = path.join(wsOf(project), '.agent', 'memory.md');
     let text = ''; try { text = fs.readFileSync(mem, 'utf8').slice(0, 6000); } catch {}
@@ -93,10 +94,10 @@ function systemPrompt({ role, project, useMemory }) {
 }
 
 // One place that starts Claude Code: parses stream-json, redacts secrets, audits tool calls, counts usage, enforces limits.
-function runClaude({ prompt, cwd, resume, extraArgs = [], role, useMemory, project, source = 'chat', limits = {}, onEvent, onClose }) {
+function runClaude({ prompt, cwd, resume, extraArgs = [], role, instructions, useMemory, project, source = 'chat', limits = {}, onEvent, onClose }) {
   fs.mkdirSync(cwd, { recursive: true });
   const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions', ...extraArgs];
-  const sys = systemPrompt({ role, project, useMemory });
+  const sys = systemPrompt({ role, instructions, project, useMemory });
   if (sys) args.push('--append-system-prompt', sys);
   if (resume && /^[\w-]+$/.test(resume)) args.push('--resume', resume);
   const child = spawn(CLAUDE_BIN, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...secrets } });
@@ -534,7 +535,8 @@ http.createServer(async (req, res) => {
         const b = await readBody(req);
         if (!b.goal || typeof b.goal !== 'string') return res.writeHead(400).end('goal required');
         if (!(await loggedIn())) return res.writeHead(401).end('connect Claude first');
-        return json(res, 200, swarm.view(swarm.create(b.goal, b.maxWorkers, root, project)));
+        const mine = readJson('bees.json', []).filter((x) => !Array.isArray(b.bees) || b.bees.includes(x.id));
+        return json(res, 200, swarm.view(swarm.create(b.goal, b.maxWorkers, root, project, mine)));
       }
       if (P === '/api/swarms') return json(res, 200, swarm.list());
       m = P.match(/^\/api\/swarm\/(\w+)(?:\/(stop)|\/worker\/(\d+)\/(stop|retry))?$/);
@@ -544,6 +546,18 @@ http.createServer(async (req, res) => {
         if (M === 'POST' && m[4]) (m[4] === 'stop' ? swarm.stopWorker : swarm.retryWorker)(sw, +m[3]);
         return json(res, 200, swarm.view(sw));
       }
+
+      // custom bees (saved worker personas)
+      if (P === '/api/bees' && M === 'GET') return json(res, 200, readJson('bees.json', []));
+      if (P === '/api/bees' && M === 'POST') {
+        const b = await readBody(req); const all = readJson('bees.json', []);
+        const name = String(b.name || '').trim().slice(0, 20), job = String(b.job || '').trim().slice(0, 40), ins = String(b.instructions || '').trim().slice(0, 1500);
+        if (!name || !ins || all.length >= 12 || all.some((x) => x.name.toLowerCase() === name.toLowerCase()) || ['coder', 'researcher', 'designer', 'writer', 'ops', 'reviewer'].includes(name.toLowerCase())) return res.writeHead(400).end('bad bee');
+        all.push({ id: 'b' + Date.now().toString(36), name, job: job || name, color: /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : '#f2c14e', kind: b.kind === 'drone' ? 'drone' : 'worker', instructions: ins });
+        writeJson('bees.json', all); return res.writeHead(204).end();
+      }
+      m = P.match(/^\/api\/bees\/(\w+)$/);
+      if (m && M === 'DELETE') { writeJson('bees.json', readJson('bees.json', []).filter((x) => x.id !== m[1])); return res.writeHead(204).end(); }
 
       // schedules
       if (P === '/api/schedules' && M === 'GET') return json(res, 200, schedules.map(({ id, name, prompt, kind, hhmm, minutes, tz, lastAt, lastResult, running, project: pj }) => ({ id, name, prompt, kind, hhmm, minutes, tz, lastAt, lastResult, running, project: pj })));

@@ -181,7 +181,7 @@ if (SR) {
 }
 
 // ---------- mode + drawer ----------
-function setMode(m) { $('chatView').hidden = m !== 'chat'; $('swarmView').hidden = m !== 'swarm'; $('mChat').classList.toggle('on', m === 'chat'); $('mSwarm').classList.toggle('on', m === 'swarm'); if (m === 'swarm') swarmPoll(); }
+function setMode(m) { $('chatView').hidden = m !== 'chat'; $('swarmView').hidden = m !== 'swarm'; $('mChat').classList.toggle('on', m === 'chat'); $('mSwarm').classList.toggle('on', m === 'swarm'); if (m === 'swarm') { swarmPoll(); Field.start(); loadBees(); } else Field.stop(); }
 $('mChat').onclick = () => setMode('chat'); $('mSwarm').onclick = () => setMode('swarm');
 const desktop = () => matchMedia('(min-width:960px)').matches;
 const drawerOpen = () => desktop() || document.body.classList.contains('sheet');
@@ -376,13 +376,15 @@ function swarmMeter() {
 function wcard(w, id) {
   const d = document.createElement('div'); d.className = 'wcard';
   const act = ['running', 'queued', 'waiting'].includes(w.status) ? `<button class="btn small ghost" data-a="stop">Stop</button>` : `<button class="btn small ghost" data-a="retry">Retry</button>`;
-  d.innerHTML = `<div class="whead"><span class="role">${esc(w.role)}</span><span class="pill ${w.status}">${w.status}</span></div><div class="wtitle">${esc(w.title)}</div>` +
+  d.innerHTML = `<div class="whead"><span class="role">${esc(w.label || w.role)}</span><span class="pill ${w.status}">${w.status}</span></div><div class="wtitle">${esc(w.title)}</div>${w.status === 'running' ? `<div class="muted small">about ${Math.round(w.progress * 100)}% (estimate from steps taken)</div>` : ''}` +
     `<div class="wtools">${w.tools.map((t, i) => `<div class="${w.status === 'running' && i === w.tools.length - 1 ? 'live' : ''}">${esc(t)}</div>`).join('') || '<div>—</div>'}</div>` +
     (w.text && w.status !== 'running' ? `<div class="wtext">${esc(w.text)}</div>` : '') + (w.error ? `<div class="err">${esc(w.error)}</div>` : '') + `<div class="wact">${act}</div>`;
   d.querySelector('[data-a]').onclick = async (e) => { e.target.disabled = true; const r = await api(`/api/swarm/${id}/worker/${w.i}/${e.target.dataset.a}`, { method: 'POST' }); if (r.ok) drawBoard(await r.json()); };
   return d;
 }
+let lastSwarm = null;
 function drawBoard(s) {
+  lastSwarm = s; Field.update(s);
   const b = $('board'); b.innerHTML = '';
   const head = document.createElement('div'); head.className = 'wcard final'; head.style.borderColor = 'var(--line)';
   head.innerHTML = `<div class="whead"><span class="role">Goal</span><span class="pill ${s.state === 'done' ? 'done' : s.state === 'failed' ? 'failed' : 'running'}">${s.state}</span></div><div>${esc(s.goal)}</div>` + (s.error ? `<div class="err">${esc(s.error)}</div>` : '') + (['planning', 'running', 'merging'].includes(s.state) ? '<div class="wact"><button class="btn small ghost">Stop everything</button></div>' : '');
@@ -406,13 +408,44 @@ async function swarmPoll() {
 $('slaunch').onclick = async () => {
   const goal = $('sgoal').value.trim(); if (!goal) return;
   $('slaunch').disabled = true;
-  const r = await jpost('/api/swarm', { goal, maxWorkers: +$('smax').value });
+  const r = await jpost('/api/swarm', { goal, maxWorkers: +$('smax').value, bees: bees.filter((b) => !beeOff.includes(b.id)).map((b) => b.id) });
   $('slaunch').disabled = false;
   if (r.status === 401) { openConnect(); return; }
   if (r.status === 423) { refreshStatus(); return; }
   if (!r.ok) return alert('Could not start the swarm.');
   const s = await r.json(); swarmId = s.id; localStorage.swarmId = swarmId; swarmPoll.last = ''; $('sgoal').value = ''; drawBoard(s); swarmPoll();
 };
+
+// ---------- hive field: picking + custom bees ----------
+let bees = [], beeOff = LS.get('beeOff', []);
+async function loadBees() {
+  try { bees = await jget('/api/bees'); } catch { return; }
+  const bar = $('beebar'); bar.innerHTML = '';
+  bees.forEach((b) => {
+    const c = document.createElement('span'); c.className = 'beechip' + (beeOff.includes(b.id) ? ' off' : '');
+    c.innerHTML = `<i style="background:${esc(b.color)}"></i><button class="nm" title="Tap to include or leave out of the next swarm">${esc(b.name)}${b.kind === 'drone' ? ' (drone)' : ''}</button><button aria-label="Delete ${esc(b.name)}">✕</button>`;
+    c.querySelector('.nm').onclick = () => { beeOff = beeOff.includes(b.id) ? beeOff.filter((x) => x !== b.id) : [...beeOff, b.id]; LS.set('beeOff', beeOff); loadBees(); };
+    c.querySelector('[aria-label]').onclick = async () => { if (confirm('Delete the bee ' + b.name + '?')) { await jpost('/api/bees/' + b.id, {}, 'DELETE'); loadBees(); } };
+    bar.append(c);
+  });
+  const h = document.createElement('button'); h.className = 'chip'; h.textContent = '＋ Hatch a bee'; h.onclick = () => { $('berr').textContent = ''; $('hatchM').classList.add('on'); $('bname').focus(); }; bar.append(h);
+}
+$('hatchclose').onclick = () => $('hatchM').classList.remove('on');
+$('hatchForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const r = await jpost('/api/bees', { name: $('bname').value, job: $('bjob').value, color: $('bcolor').value, kind: $('bkind').value, instructions: $('bins').value });
+  if (!r.ok) { $('berr').textContent = 'Could not hatch it. Names must be unique and not a built-in job (coder, researcher, designer, writer, ops, reviewer). Max 12 bees.'; return; }
+  $('hatchForm').reset(); $('hatchM').classList.remove('on'); loadBees();
+};
+$('beeclose').onclick = () => $('beeM').classList.remove('on');
+Field.onPick((p) => {
+  if (!lastSwarm) return; const s = lastSwarm, box = $('beebody'); box.innerHTML = '';
+  if (p.type === 'worker') { const w = s.workers[p.i]; box.append(wcard(w, s.id)); const info = document.createElement('div'); info.className = 'muted small'; info.innerHTML = `Works only in its own folder: <code>${esc(w.dir)}</code>`; box.append(info);
+    if (w.status === 'done') { const b = document.createElement('button'); b.className = 'btn small'; b.textContent = 'Show files'; b.onclick = () => { $('beeM').classList.remove('on'); openTab('files'); }; box.append(b); } }
+  else if (p.type === 'final') { box.innerHTML = `<div class="whead"><span class="role">Result</span><span class="pill ${s.final.status}">${s.final.status}</span></div>` + (s.final.text ? `<div class="b" style="background:none;border:0;padding:8px 0;max-width:none">${md(s.final.text)}</div>` : '<div class="muted">Not ready yet.</div>') + `<div class="muted small">Files: <code>${esc(s.final.dir)}</code></div>`; }
+  else box.innerHTML = `<div class="whead"><span class="role">Hive</span><span class="pill">${esc(s.state)}</span></div><div>${esc(s.goal)}</div><div class="muted small">${s.workers.length} bees. ${Math.round(s.workers.filter((w) => w.status === 'done').length / Math.max(1, s.workers.length) * 100)}% of tasks finished.</div>`;
+  $('beeM').classList.add('on');
+});
 
 // ---------- status ----------
 async function refreshStatus() {

@@ -53,6 +53,9 @@
    <button class="btn small" id="slaunch">Launch swarm</button>
   </div>
   <div class="meter"><div class="bar"><i id="mbar"></i></div><div class="muted" id="mtxt"></div></div>
+  <canvas id="field" role="img" aria-label="Hive field. Bees fly from the hive to task hives. The cards below show the same information as text."></canvas>
+  <div class="muted small">Tap a bee, hive or honey pot for details. Bar = estimated work left.</div>
+  <div class="beebar" id="beebar"></div>
   <div id="board"></div>
  </div></div></section>
 </main>
@@ -131,6 +134,17 @@
  </div>
 </aside>
 
+<div class="modal" id="beeM"><div class="card wide"><div id="beebody"></div><button class="btn small ghost" id="beeclose">Close</button></div></div>
+<div class="modal" id="hatchM"><form class="card" id="hatchForm">
+ <h2>Hatch a bee</h2><p>A saved worker the lead can assign to tasks. Example: Tester, who tries to break what the coder built.</p>
+ <input id="bname" placeholder="Name, e.g. Tester" maxlength="20" required>
+ <input id="bjob" placeholder="Job title, e.g. Breaks things" maxlength="40">
+ <div class="kbd"><label class="muted small">Colour <input id="bcolor" type="color" value="#6ab0ff" style="padding:2px;height:44px;width:60px"></label>
+ <select id="bkind"><option value="worker">Worker bee</option><option value="drone">Drone (quick jobs, small)</option></select></div>
+ <textarea id="bins" rows="4" placeholder="Instructions, e.g. Try to break what the coder built. List every failure with steps to reproduce." required></textarea>
+ <div class="err" id="berr"></div>
+ <button class="btn" type="submit">Hatch</button><button class="btn ghost" type="button" id="hatchclose">Cancel</button>
+</form></div>
 <div class="modal" id="viewer"><div class="card wide"><div class="vhead"><b id="vname"></b><span class="sp"></span><button class="btn small ghost" id="vpin">☆</button><button class="btn small ghost" id="vshare">Share</button><button class="btn small ghost" id="vdl">Download</button><button class="btn small" id="vclose">Close</button></div><div id="vbody"></div></div></div>
 
 <div class="modal" id="replayM"><div class="card wide"><div class="vhead"><b>Replay</b><span class="sp"></span><button class="btn small ghost" id="rplay">Play</button><button class="btn small" id="rclose">Close</button></div><input type="range" id="rrange" min="0" value="0"><div id="rbody" class="rbody"></div></div></div>
@@ -164,5 +178,6 @@
  <button class="btn ghost" id="cclose">Not now</button>
 </div></div>
 <script src="/tools.js"></script>
+<script src="/field.js"></script>
 <script src="/app.js"></script>
 </body></html>
