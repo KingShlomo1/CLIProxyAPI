@@ -1,11 +1,14 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>My Agent</title>
+<link rel="icon" href="/mascot.jpg">
 <style>
  body{margin:0;font:15px system-ui;background:#0f1115;color:#e6e6e6;display:flex;height:100vh}
  #chat{flex:1;display:flex;flex-direction:column;min-width:0}
  #log{flex:1;overflow:auto;padding:16px}
  .m{margin:8px 0;white-space:pre-wrap;word-break:break-word}
+ #hd{display:flex;align-items:center;gap:12px;padding:8px 16px;border-bottom:1px solid #222;background:#121212}
+ #hd img{height:48px;image-rendering:pixelated}
  .u{color:#8ab4ff}.t{color:#8a8f98;font:13px monospace}
  form{display:flex;gap:8px;padding:12px;border-top:1px solid #222}
  textarea{flex:1;background:#181b22;color:inherit;border:1px solid #333;border-radius:8px;padding:10px;resize:none}
@@ -13,7 +16,7 @@
  aside{width:380px;border-left:1px solid #222;padding:12px;overflow:auto;font:13px monospace}
  @media(max-width:700px){aside{display:none}}
 </style></head><body>
-<div id="chat"><div id="log"></div>
+<div id="chat"><div id="hd"><img src="/mascot.jpg" alt=""><b>My Agent</b></div><div id="log"></div>
 <form id="f"><textarea id="in" rows="2" placeholder="Tell the agent what to do…"></textarea><button>Send</button></form></div>
 <aside><b>Its browser</b><img id="screen" style="width:100%;border:1px solid #333;margin:6px 0;min-height:60px"><b>Its files</b><pre id="files"></pre></aside>
 <script>

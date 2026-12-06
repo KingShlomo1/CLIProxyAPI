@@ -99,6 +99,6 @@ http.createServer(async (req, res) => {
   }
   const file = path.join(PUBLIC, url.pathname === '/' ? 'index.html' : path.normalize(url.pathname));
   if (!file.startsWith(PUBLIC) || !fs.existsSync(file)) return res.writeHead(404).end();
-  res.writeHead(200, { 'Content-Type': file.endsWith('.html') ? 'text/html' : 'text/plain' });
+  res.writeHead(200, { 'Content-Type': file.endsWith('.html') ? 'text/html' : file.endsWith('.jpg') ? 'image/jpeg' : 'text/plain' });
   fs.createReadStream(file).pipe(res);
 }).listen(PORT, () => console.log(`Agent UI on :${PORT}, workspace ${WORKSPACE}`));
