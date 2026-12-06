@@ -50,3 +50,21 @@ Costs: the `standard` plan plus a 5 GB disk is a paid service. The chat is prote
 | `NO_BROWSER` | unset | Set to 1 to turn the browser off. |
 
 Swarms realistically need the paid plan: several Claude processes plus Chromium don't fit in 512 MB. Swarm boards and plans live in memory or on the workspace disk, so without a disk they reset when the server restarts.
+
+## More features
+- **Roles**: Coder, Researcher, Designer, Writer, Ops. Pick one per chat; in a swarm the lead picks one per worker. Each adds its own instructions.
+- **Plan first**: the agent replies with a short plan (no tools). Approve runs it; Edit puts the plan in the box for you to change.
+- **Memory**: `.agent/memory.md` per space. The agent reads it at the start of every task and updates it; edit it in the Memory tab.
+- **Self-check**: after a task with 5 or more steps, a second agent reviews the result and posts its findings.
+- **Skills and templates**: six built-in starters plus your own saved instruction packs, one tap each.
+- **Spaces**: separate folders, memory and chat history per space.
+- **Attachments**: attach, paste or drop images, PDFs and spreadsheets; they land in `uploads/` and the agent is told to read them.
+- **Secrets vault**: stored under `.agent/secrets.json` (mode 600) and passed to the agent as environment variables. Values are masked in output and the log, but an agent that is told to leak a key could still leak it in an encoded form, so only store keys you are comfortable giving the agent.
+- **Share links**: read-only links to one file or folder, expiring after 7 days, served in a sandbox with no access to the app. Revoke any time.
+- **Webhook**: POST `{"prompt":"..."}` to the secret URL in More to queue a task (30 per hour max).
+- **Limits**: per-task step and minute caps (defaults 150 steps, 30 minutes; set `MAX_STEPS` and `MAX_MINUTES`).
+- **Kill switch**: stops every running agent and locks the app (survives restarts) until you unlock.
+- **Audit log**: every tool call the agents make, searchable, in the Log tab (`.agent/audit.jsonl`).
+- **Also**: command palette (Cmd/Ctrl+K), timeline replay, pinned replies and files, usage chart, mascot moods, finish sound with a mute switch, and installable full-screen app (add to Home Screen).
+
+Not built yet: Gmail/Calendar/GitHub connectors (each needs its own sign-in and an approval step before it sends or changes anything), multiple user logins (each person would need their own Claude subscription and their own agent home), and web push (use ntfy for now).

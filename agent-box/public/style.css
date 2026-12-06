@@ -128,3 +128,46 @@ body.sheet::before{content:"";position:fixed;inset:0;background:#0008;z-index:4}
 
 header>div:not(.seg){min-width:0}
 @media(max-width:520px){.title{display:none}.status{font-size:12px}header{gap:6px;padding-left:10px;padding-right:10px}.seg button{padding:0 10px}.ib{min-width:42px}.mascot img{height:32px}}
+/* v3 additions */
+.wide-only{display:none}@media(min-width:700px){.wide-only{display:grid;font-size:13px}}
+.opts{display:flex;gap:8px;align-items:center;overflow-x:auto;padding-bottom:6px}
+.opts select{padding:8px 12px;border-radius:999px;min-height:40px;font-size:14px}
+.chip.tog{min-height:40px;padding:6px 14px;white-space:nowrap}
+.chip.tog.on{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.attached{display:flex;gap:6px;flex-wrap:wrap}.attached:empty{display:none}
+.attached span{font:12px var(--mono);background:var(--surface2);border-radius:99px;padding:4px 10px;cursor:pointer}
+.btn.danger{background:var(--bad);color:#fff}
+h3{margin:14px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.pane h3:first-child{margin-top:0}
+.pane textarea,.pane input[type=search]{width:100%}
+.star{border:0;background:none;color:var(--muted);font-size:16px;min-width:32px;min-height:32px;align-self:flex-end;opacity:.6}
+.star.on{color:var(--warn);opacity:1}
+.card2{background:var(--surface);border:1px solid var(--accent);border-radius:16px;padding:12px 14px;margin:10px 0;white-space:pre-wrap}
+.card2.review{border-color:var(--warn)}
+.card2 .role{display:block;margin-bottom:6px}
+.card2 .acts{display:flex;gap:8px;margin-top:10px}
+.rbody{max-height:55dvh;overflow:auto;border-top:1px solid var(--line);padding-top:8px}
+.logrow{font:12.5px var(--mono);padding:8px 10px;border-bottom:1px solid var(--line);word-break:break-word}
+.logrow b{color:var(--accent2)}.logrow i{color:var(--muted);font-style:normal}
+.bars{display:flex;gap:4px;align-items:flex-end;height:80px;margin:6px 0}
+.bars div{flex:1;background:var(--accent);border-radius:4px 4px 0 0;min-height:2px;opacity:.85}
+.bars div.today{opacity:1;background:var(--accent2)}
+.rowbtn{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:8px 10px;border-radius:10px;background:var(--surface)}
+.rowbtn span{font:13px var(--mono);overflow:hidden;text-overflow:ellipsis}
+.rowbtn button{border:0;background:var(--surface2);border-radius:8px;min-height:36px;padding:0 12px}
+/* mascot moods */
+#hmascot{position:relative;transition:transform .2s}
+#hmascot::after{position:absolute;top:-4px;right:-4px;font-size:12px;background:var(--surface);border:1px solid var(--line);border-radius:99px;min-width:20px;height:20px;display:none;place-items:center;padding:0 4px}
+body[data-mood=thinking] #hmascot{animation:think 1.6s ease-in-out infinite}
+body[data-mood=thinking] #hmascot::after{content:"…";display:grid}
+body[data-mood=working] #hmascot{animation:wiggle .5s ease-in-out infinite}
+body[data-mood=working] #hmascot::after{content:"⚙";display:grid}
+body[data-mood=done] #hmascot{animation:hop .6s ease-out 2}
+body[data-mood=done] #hmascot::after{content:"✓";display:grid;color:var(--ok)}
+body[data-mood=stuck] #hmascot{animation:shake .4s linear 3}
+body[data-mood=stuck] #hmascot::after{content:"!";display:grid;color:var(--bad)}
+@keyframes think{50%{transform:translateY(-3px) rotate(-3deg)}}
+@keyframes wiggle{25%{transform:rotate(-5deg)}75%{transform:rotate(5deg)}}
+@keyframes hop{40%{transform:translateY(-10px)}}
+@keyframes shake{25%{transform:translateX(-4px)}75%{transform:translateX(4px)}}
+#palM .card{margin-top:-30vh}#palM input{font-family:var(--sans)}

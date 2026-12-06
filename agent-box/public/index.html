@@ -5,22 +5,37 @@
 <meta name="theme-color" content="#151515">
 <title>My Agent</title>
 <link rel="icon" href="/mascot.jpg">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Agent">
 <link rel="stylesheet" href="/style.css">
 <script>document.documentElement.dataset.theme=localStorage.theme||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark')</script>
 </head><body>
 <main>
  <header>
-  <span class="mascot"><img src="/mascot.jpg" alt=""></span>
+  <span class="mascot" id="hmascot"><img src="/mascot.jpg" alt=""></span>
   <div><div class="title">My Agent</div><div class="status"><span class="dot" id="dot"></span><span id="stxt">Connecting…</span></div></div>
   <span class="sp"></span>
   <div class="seg" role="tablist"><button id="mChat" class="on" role="tab">Chat</button><button id="mSwarm" role="tab">Swarm</button></div>
+  <button class="ib wide-only" id="cmdk" aria-label="Command palette">⌘K</button>
   <button class="ib" id="theme" aria-label="Switch light or dark theme"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg></button>
   <button class="ib" id="menu" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
  </header>
 
  <section id="chatView">
   <div id="log"><div class="wrap" id="msgs"></div></div>
-  <form id="f"><div class="wrap">
+  <form id="f">
+  <div class="wrap opts" id="opts">
+   <select id="role" aria-label="Agent role"><option value="">Auto role</option><option value="coder">Coder</option><option value="researcher">Researcher</option><option value="designer">Designer</option><option value="writer">Writer</option><option value="ops">Ops</option></select>
+   <button type="button" class="chip tog" id="optPlan">Plan first</button>
+   <button type="button" class="chip tog" id="optCheck">Self-check</button>
+  </div>
+  <div class="wrap attached" id="attached"></div>
+  <div class="wrap">
+   <button type="button" class="ib" id="attach" aria-label="Attach a file">📎</button><input type="file" id="file" multiple hidden>
    <textarea id="in" rows="1" placeholder="Message your agent…" aria-label="Message"></textarea>
    <button type="button" class="ib mic" id="mic" aria-label="Voice input" hidden>🎤</button>
    <button class="send" id="send" type="submit" aria-label="Send"></button>
@@ -44,12 +59,14 @@
 
 <aside id="side">
  <div class="tabs" id="tabs">
-  <button data-tab="chats" class="on">Chats</button><button data-tab="files">Files</button><button data-tab="browser">Browser</button><button data-tab="preview">Preview</button><button data-tab="plans">Plans</button>
+  <button data-tab="chats" class="on">Chats</button><button data-tab="files">Files</button><button data-tab="browser">Browser</button><button data-tab="preview">Preview</button><button data-tab="plans">Plans</button><button data-tab="skills">Skills</button><button data-tab="memory">Memory</button><button data-tab="log">Log</button><button data-tab="more">More</button>
   <button class="ib" id="close" aria-label="Close menu">✕</button>
  </div>
  <div class="pane" id="p-chats">
-  <button class="btn small" id="newchat">+ New chat</button>
-  <div id="chatlist"></div>
+  <div class="kbd"><select id="proj" aria-label="Space"></select><button class="btn small ghost" id="newproj">+ Space</button></div>
+  <div class="kbd"><button class="btn small" id="newchat">+ New chat</button><button class="btn small ghost" id="replay">Replay</button><button class="btn small ghost" id="palette">Commands</button></div>
+  <h3>Pinned</h3><div id="pinlist" class="list"></div>
+  <h3>Chats</h3><div id="chatlist" class="list"></div>
  </div>
  <div class="pane" id="p-files" hidden>
   <button class="btn small ghost" id="zip">Download workspace (.zip)</button>
@@ -66,8 +83,38 @@
   </div>
  </div>
  <div class="pane" id="p-preview" hidden>
-  <div class="kbd"><input id="ppath" value="index.html" aria-label="Page to preview"><button class="btn small" id="pgo">Open</button><a class="btn small ghost" id="pnew" target="_blank" rel="noopener">New tab</a></div>
+  <div class="kbd"><input id="ppath" value="index.html" aria-label="Page to preview"><button class="btn small" id="pgo">Open</button><a class="btn small ghost" id="pnew" target="_blank" rel="noopener">New tab</a><button class="btn small ghost" id="pshare">Share</button></div>
   <iframe id="pframe" title="Live preview" sandbox="allow-scripts allow-forms allow-popups"></iframe>
+ </div>
+ <div class="pane" id="p-skills" hidden>
+  <p class="muted small">One tap starts a saved instruction pack in a new chat. Starters are built in; add your own below.</p>
+  <div id="skilllist" class="list"></div>
+  <div class="form"><input id="sname" placeholder="Name, e.g. Weekly report in my format"><textarea id="sprompt" rows="4" placeholder="The instructions to run"></textarea><button class="btn small" id="sadd">Save skill</button></div>
+ </div>
+ <div class="pane" id="p-memory" hidden>
+  <p class="muted small">Notes the agent keeps about you and this space. It reads them at the start of every task and updates them as it learns. You can edit them here.</p>
+  <textarea id="memtext" rows="14" placeholder="Nothing remembered yet."></textarea>
+  <button class="btn small" id="memsave">Save notes</button>
+ </div>
+ <div class="pane" id="p-log" hidden>
+  <input id="logq" placeholder="Search commands and file changes…" type="search">
+  <div id="loglist" class="list"></div>
+ </div>
+ <div class="pane" id="p-more" hidden>
+  <h3>Usage</h3><div id="chart"></div><div class="muted small" id="usagetxt"></div>
+  <h3>Per-task limits</h3>
+  <div class="kbd"><label class="muted small">Max steps <input id="lsteps" type="number" min="5" max="500"></label><label class="muted small">Max minutes <input id="lmins" type="number" min="1" max="120"></label></div>
+  <h3>Secrets</h3><p class="muted small">API keys for the agent's tools. The agent gets them as environment variables; values are never shown, and are masked if they appear in output.</p>
+  <div id="seclist" class="list"></div>
+  <div class="kbd"><input id="secname" placeholder="NAME_LIKE_THIS"><input id="secval" type="password" placeholder="value" autocomplete="off"><button class="btn small" id="secadd">Save</button></div>
+  <h3>Shared links</h3><div id="sharelist" class="list"></div>
+  <h3>Webhook</h3><p class="muted small">Other apps can POST <code>{"prompt":"…"}</code> to this URL to give the agent a task. Keep it secret.</p>
+  <div class="tok" id="hookurl"></div><div class="kbd"><button class="btn small ghost" id="hookcopy">Copy</button><button class="btn small ghost" id="hookrot">New URL</button></div>
+  <div id="joblist" class="list"></div>
+  <h3>Sound and install</h3>
+  <div class="kbd"><button class="btn small ghost" id="mute">Sound on</button><button class="btn small ghost" id="notif2">Notifications</button></div>
+  <p class="muted small">To install: in Safari tap Share, then Add to Home Screen. It opens full screen.</p>
+  <h3>Emergency</h3><button class="btn small danger" id="kill">Stop everything and lock</button>
  </div>
  <div class="pane" id="p-plans" hidden>
   <p class="muted small">Scheduled tasks only run while the server is awake, so they need a plan that never sleeps.</p>
@@ -84,8 +131,11 @@
  </div>
 </aside>
 
-<div class="modal" id="viewer"><div class="card wide"><div class="vhead"><b id="vname"></b><span class="sp"></span><button class="btn small ghost" id="vdl">Download</button><button class="btn small" id="vclose">Close</button></div><div id="vbody"></div></div></div>
+<div class="modal" id="viewer"><div class="card wide"><div class="vhead"><b id="vname"></b><span class="sp"></span><button class="btn small ghost" id="vpin">☆</button><button class="btn small ghost" id="vshare">Share</button><button class="btn small ghost" id="vdl">Download</button><button class="btn small" id="vclose">Close</button></div><div id="vbody"></div></div></div>
 
+<div class="modal" id="replayM"><div class="card wide"><div class="vhead"><b>Replay</b><span class="sp"></span><button class="btn small ghost" id="rplay">Play</button><button class="btn small" id="rclose">Close</button></div><input type="range" id="rrange" min="0" value="0"><div id="rbody" class="rbody"></div></div></div>
+<div class="modal" id="palM"><div class="card"><input id="palq" placeholder="Type a command…" autocomplete="off"><div id="pallist" class="list"></div></div></div>
+<div class="modal" id="lockM"><div class="card"><h2>Locked</h2><p>Everything was stopped. Nothing runs until you unlock.</p><button class="btn" id="unlock">Unlock</button></div></div>
 <div class="modal" id="gate"><form class="card" id="gateForm">
  <span class="mascot big"><img src="/mascot.jpg" alt=""></span><h2>Welcome back</h2><p>Enter your access password to wake your agent.</p>
  <input id="pw" type="password" autocomplete="current-password" placeholder="Access password" aria-label="Access password">

@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { summarizeTool } = require('./public/tools.js');
 
-module.exports = function createSwarm({ runClaude, workspace, maxParallel, budget, usage, notify }) {
+module.exports = function createSwarm({ runClaude, maxParallel, budget, usage, notify }) {
   const swarms = new Map();
   let running = 0;
   const queue = [];
@@ -26,7 +26,7 @@ module.exports = function createSwarm({ runClaude, workspace, maxParallel, budge
   function planPrompt(goal, max) {
     return `You are the lead of an agent swarm. Do not use any tools. Split this goal into 2 to ${max} sub-tasks that separate workers can do, each in its own empty folder.\n` +
       `GOAL: ${goal}\n\nRespond with ONLY a JSON object, no prose:\n` +
-      `{"tasks":[{"role":"researcher|coder|reviewer|writer|designer","title":"short title","prompt":"self-contained instructions for that worker","dependsOn":[]}]}\n` +
+      `{"tasks":[{"role":"coder|researcher|designer|writer|ops|reviewer","title":"short title","prompt":"self-contained instructions for that worker","dependsOn":[]}]}\n` +
       `dependsOn lists 1-based numbers of EARLIER tasks whose output this task needs (for example a reviewer depends on the coder). Prefer independent tasks.`;
   }
 
@@ -40,17 +40,17 @@ module.exports = function createSwarm({ runClaude, workspace, maxParallel, budge
     })).filter((t) => t.prompt);
   }
 
-  function create(goal, maxWorkers) {
+  function create(goal, maxWorkers, root, project) {
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
     const max = Math.min(6, Math.max(2, parseInt(maxWorkers, 10) || 3));
-    const sw = { id, goal: String(goal).slice(0, 2000), max, state: 'planning', error: null, workers: [], final: { status: 'idle', text: '', tools: [], child: null }, created: Date.now(), stale: false, planChild: null };
-    sw.base = path.join(workspace, 'swarm', id);
+    const sw = { id, goal: String(goal).slice(0, 2000), max, state: 'planning', error: null, workers: [], final: { status: 'idle', text: '', tools: [], child: null }, created: Date.now(), stale: false, planChild: null, project };
+    sw.base = path.join(root, 'swarm', id);
     swarms.set(id, sw);
     acquire((release) => {
       if (sw.state !== 'planning') return release();
       let result = '', last = '';
       sw.planChild = runClaude({
-        prompt: planPrompt(sw.goal, max), cwd: path.join(sw.base, '_plan'), extraArgs: ['--tools', ''],
+        prompt: planPrompt(sw.goal, max), cwd: path.join(sw.base, '_plan'), extraArgs: ['--tools', ''], source: 'swarm-plan', project,
         onEvent: (ev) => { if (ev.type === 'assistant') last = textOf(ev); if (ev.type === 'result') result = ev.result || last; },
         onClose: () => {
           release(); sw.planChild = null;
@@ -75,7 +75,7 @@ module.exports = function createSwarm({ runClaude, workspace, maxParallel, budge
     const depNote = w.deps.length ? `\nOutputs of earlier workers you depend on (read-only): ${w.deps.map((d) => '../' + dirName(sw.workers[d])).join(', ')}` : '';
     const prompt = `You are the ${w.role} on a team working toward this goal: ${sw.goal}\nWork only inside your current folder and create your files there. Your task: ${w.prompt}${depNote}\nWhen done, end with a summary of at most 5 lines listing what you produced.`;
     w.child = runClaude({
-      prompt, cwd: w.dirAbs,
+      prompt, cwd: w.dirAbs, role: w.role, useMemory: true, source: 'swarm-worker', project: sw.project,
       onEvent: (ev) => {
         if (ev.type === 'assistant') for (const c of ev.message.content || []) {
           if (c.type === 'text' && c.text.trim()) w.text = c.text.slice(-700);
@@ -118,7 +118,7 @@ module.exports = function createSwarm({ runClaude, workspace, maxParallel, budge
       const prompt = `You are the lead of an agent swarm. GOAL: ${sw.goal}\nYour workers finished (or failed) in these sibling folders:\n${list}\n` +
         `Read what they produced, merge it into one final deliverable in your current folder, and fix gaps. Finish with a concise final answer for the user: what was built, where the files are, anything that failed.`;
       f.child = runClaude({
-        prompt, cwd: path.join(sw.base, 'final'),
+        prompt, cwd: path.join(sw.base, 'final'), useMemory: true, source: 'swarm-merge', project: sw.project,
         onEvent: (ev) => {
           if (ev.type === 'assistant') for (const c of ev.message.content || []) {
             if (c.type === 'text' && c.text.trim()) f.text = c.text;
@@ -162,7 +162,7 @@ module.exports = function createSwarm({ runClaude, workspace, maxParallel, budge
   }
 
   const view = (sw) => ({
-    id: sw.id, goal: sw.goal, state: sw.state, error: sw.error, created: sw.created,
+    id: sw.id, project: sw.project, goal: sw.goal, state: sw.state, error: sw.error, created: sw.created,
     workers: sw.workers.map((w) => ({ i: w.i, role: w.role, title: w.title, status: w.status, tools: w.tools.slice(-5), text: w.text, error: w.error, deps: w.deps, started: w.started, ended: w.ended, dir: `swarm/${sw.id}/${dirName(w)}` })),
     final: { status: sw.final.status, text: sw.final.text, tools: sw.final.tools.slice(-5), dir: `swarm/${sw.id}/final` },
     active: running, queued: queue.length,

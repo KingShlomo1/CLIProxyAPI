@@ -19,7 +19,7 @@ const TOKEN_BUDGET = parseInt(process.env.TOKEN_BUDGET, 10) || 3000000;
 const NTFY_TOPIC = process.env.NTFY_TOPIC || '';
 const PREVIEW_KEY = crypto.createHash('sha256').update(TOKEN + ':preview').digest('hex').slice(0, 24);
 const usage = { runs: 0, tokens: 0, costUsd: 0, since: Date.now() };
-const MIME = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', svg: 'image/svg+xml', webp: 'image/webp', txt: 'text/plain', md: 'text/plain', ico: 'image/x-icon' };
+const MIME = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', svg: 'image/svg+xml', webp: 'image/webp', txt: 'text/plain', md: 'text/plain', ico: 'image/x-icon', webmanifest: 'application/manifest+json' };
 const mimeOf = (f) => MIME[path.extname(f).slice(1).toLowerCase()] || 'text/plain';
 
 // Push notification through ntfy.sh (install the ntfy app and subscribe to your topic). Never includes task content.
@@ -28,40 +28,110 @@ function notify(title, message) {
   fetch('https://ntfy.sh/' + encodeURIComponent(NTFY_TOPIC), { method: 'POST', body: message, headers: { Title: title } }).catch(() => {});
 }
 
-// Resolve a user-supplied relative path inside the workspace, or null if it escapes.
+// Resolve a user-supplied relative path inside a root, or null if it escapes.
 function safePath(rel, root) {
-  const base = root || WORKSPACE;
+  const base = path.resolve(root);
   const full = path.resolve(base, String(rel || '').replace(/^\/+/, ''));
   return full === base || full.startsWith(base + path.sep) ? full : null;
 }
 
-// One place that starts Claude Code and parses its stream-json output.
-function runClaude({ prompt, cwd, resume, extraArgs = [], onEvent, onClose }) {
+// ---- Small JSON store under WORKSPACE/.agent (schedules, skills, secrets, shares, hook, audit, usage) ----
+const AGENT_DIR = path.join(WORKSPACE, '.agent');
+fs.mkdirSync(AGENT_DIR, { recursive: true });
+const storeFile = (n) => path.join(AGENT_DIR, n);
+function readJson(n, d) { try { return JSON.parse(fs.readFileSync(storeFile(n), 'utf8')); } catch { return d; } }
+function writeJson(n, v, mode) { try { fs.writeFileSync(storeFile(n), JSON.stringify(v), { mode: mode || 0o644 }); } catch (e) { console.error('save failed', n); } }
+
+// ---- Projects: each space has its own folder (files + memory). Chat history lives in the browser. ----
+const PROJECTS = path.join(WORKSPACE, 'projects');
+const projName = (n) => (/^[\w-]{1,30}$/.test(n || '') ? n : 'main');
+const wsOf = (n) => { const d = path.join(PROJECTS, projName(n)); fs.mkdirSync(d, { recursive: true }); return d; };
+wsOf('main');
+const projectOf = (req, url) => projName(req.headers['x-project'] || (url && url.searchParams.get('project')));
+
+// ---- Secrets vault: names are shown, values never are. Passed to the agent as environment variables. ----
+let secrets = readJson('secrets.json', {});
+const SECRET_BLOCK = /^(PATH|HOME|USER|SHELL|PORT|WORKSPACE|AGENT_TOKEN|NTFY_TOPIC|NODE_.*|LD_.*|CLAUDE.*|ANTHROPIC.*|HTTPS?_PROXY|NO_PROXY)$/;
+const redact = (t) => { for (const v of Object.values(secrets)) if (v && v.length >= 6) t = t.split(v).join('••••'); return t; };
+
+// ---- Audit log and usage history ----
+function audit(entry) {
+  try {
+    const f = storeFile('audit.jsonl');
+    if (fs.existsSync(f) && fs.statSync(f).size > 5e6) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').split('\n').slice(-3000).join('\n'));
+    fs.appendFileSync(f, JSON.stringify({ t: Date.now(), ...entry }) + '\n');
+  } catch {}
+}
+let days = readJson('usage-days.json', {});
+let daysTimer = null;
+function countDay(tokens) {
+  const d = new Date().toISOString().slice(0, 10);
+  days[d] = days[d] || { runs: 0, tokens: 0 };
+  days[d].runs++; days[d].tokens += tokens;
+  clearTimeout(daysTimer); daysTimer = setTimeout(() => writeJson('usage-days.json', days), 2000);
+}
+
+// ---- Kill switch ----
+let locked = fs.existsSync(storeFile('locked'));
+const liveChildren = new Set();
+
+const { ROLES } = require('./roles.js');
+const DEFAULT_STEPS = parseInt(process.env.MAX_STEPS, 10) || 150;
+const DEFAULT_MINUTES = parseInt(process.env.MAX_MINUTES, 10) || 30;
+
+function systemPrompt({ role, project, useMemory }) {
+  const parts = [];
+  if (ROLES[role]) parts.push(ROLES[role]);
+  if (useMemory && project) {
+    const mem = path.join(wsOf(project), '.agent', 'memory.md');
+    let text = ''; try { text = fs.readFileSync(mem, 'utf8').slice(0, 6000); } catch {}
+    parts.push(`You keep long-term notes about the user and this project in ${mem}. Their current contents:\n---\n${text || '(empty)'}\n---\nWhen you learn a lasting preference or fact, update that file with your edit tools (create it if missing, keep it under 40 short lines). Never write secrets in it.`);
+  }
+  const names = Object.keys(secrets);
+  if (names.length) parts.push(`These environment variables hold API keys for your tools: ${names.join(', ')}. Use them from the shell. Never print, echo or write their values anywhere.`);
+  return parts.join('\n\n');
+}
+
+// One place that starts Claude Code: parses stream-json, redacts secrets, audits tool calls, counts usage, enforces limits.
+function runClaude({ prompt, cwd, resume, extraArgs = [], role, useMemory, project, source = 'chat', limits = {}, onEvent, onClose }) {
   fs.mkdirSync(cwd, { recursive: true });
   const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions', ...extraArgs];
+  const sys = systemPrompt({ role, project, useMemory });
+  if (sys) args.push('--append-system-prompt', sys);
   if (resume && /^[\w-]+$/.test(resume)) args.push('--resume', resume);
-  const child = spawn(CLAUDE_BIN, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(CLAUDE_BIN, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...secrets } });
+  liveChildren.add(child);
+  const maxSteps = Math.min(500, Math.max(1, limits.maxSteps || DEFAULT_STEPS));
+  const maxMs = Math.min(120, Math.max(1, limits.maxMinutes || DEFAULT_MINUTES)) * 60000;
+  let steps = 0, stopped = false;
+  const stop = (why) => { if (stopped) return; stopped = true; onEvent({ type: 'stderr', text: why }); child.kill('SIGTERM'); };
+  const timer = setTimeout(() => stop('Stopped: this task hit its time limit.'), maxMs);
   let buf = '';
   child.stdout.on('data', (d) => {
     buf += d; let i;
     while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i); buf = buf.slice(i + 1);
-      if (!line.trim()) continue;
+      let line = buf.slice(0, i); buf = buf.slice(i + 1);
+      if (!line.trim() || stopped) continue;
+      if (Object.keys(secrets).length) line = redact(line);
       let ev; try { ev = JSON.parse(line); } catch { continue; }
+      if (ev.type === 'assistant') for (const c of ev.message.content || []) if (c.type === 'tool_use') {
+        steps++;
+        audit({ source, project, tool: c.name, summary: summarizeTool(c.name, c.input), detail: String(c.input && (c.input.command || c.input.file_path || c.input.url || c.input.query || c.input.pattern) || '').slice(0, 300) });
+      }
       if (ev.type === 'result') {
-        const u = ev.usage || {};
-        usage.runs++; usage.costUsd += ev.total_cost_usd || 0;
-        usage.tokens += (u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_creation_input_tokens || 0);
+        const u = ev.usage || {}; const tok = (u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_creation_input_tokens || 0);
+        usage.runs++; usage.costUsd += ev.total_cost_usd || 0; usage.tokens += tok; countDay(tok);
       }
       onEvent(ev);
+      if (steps > maxSteps) stop('Stopped: this task hit its step limit (' + maxSteps + ').');
     }
   });
-  child.stderr.on('data', (d) => onEvent({ type: 'stderr', text: String(d) }));
+  child.stderr.on('data', (d) => onEvent({ type: 'stderr', text: redact(String(d)) }));
   child.on('error', (e) => onEvent({ type: 'stderr', text: String(e.message) }));
-  child.on('close', (code) => onClose(code));
+  child.on('close', (code) => { clearTimeout(timer); liveChildren.delete(child); onClose(code, steps); });
   return child;
 }
-const swarm = require('./swarm.js')({ runClaude, workspace: WORKSPACE, maxParallel: MAX_PARALLEL, budget: TOKEN_BUDGET, usage, notify });
+const swarm = require('./swarm.js')({ runClaude, maxParallel: MAX_PARALLEL, budget: TOKEN_BUDGET, usage, notify });
 
 let busy = false; // one run at a time
 let current = null; // running chat child process
@@ -173,7 +243,7 @@ async function browserInput(b) {
 }
 
 // ---- Scheduled tasks (run while the server is awake) ----
-const SCHED_FILE = path.join(WORKSPACE, '.agent', 'schedules.json');
+const SCHED_FILE = path.join(AGENT_DIR, 'schedules.json');
 let schedules = [];
 try { schedules = JSON.parse(fs.readFileSync(SCHED_FILE, 'utf8')); } catch {}
 const saveSchedules = () => { try { fs.mkdirSync(path.dirname(SCHED_FILE), { recursive: true }); fs.writeFileSync(SCHED_FILE, JSON.stringify(schedules)); } catch {} };
@@ -189,13 +259,14 @@ function runSchedule(sc) {
   swarm.acquire((release) => {
     let text = '';
     runClaude({
-      prompt: sc.prompt, cwd: path.join(WORKSPACE, 'scheduled', sc.id),
+      prompt: sc.prompt, cwd: path.join(wsOf(sc.project), 'scheduled', sc.id), useMemory: true, project: projName(sc.project), source: 'schedule',
       onEvent: (ev) => { if (ev.type === 'assistant') for (const c of ev.message.content || []) if (c.type === 'text' && c.text.trim()) text = c.text; if (ev.type === 'result' && ev.result) text = ev.result; },
       onClose: (code) => { release(); sc.running = false; sc.lastResult = (text || 'No output (exit ' + code + ')').slice(0, 4000); sc.lastAt = Date.now(); saveSchedules(); notify('Scheduled task finished', 'A scheduled task has finished.'); },
     });
   });
 }
 setInterval(() => {
+  if (locked) return;
   const now = Date.now();
   for (const sc of schedules) {
     if (sc.running) continue;
@@ -210,7 +281,7 @@ const readBody = (req) => new Promise((resolve) => {
   req.on('end', () => { try { resolve(JSON.parse(b || '{}')); } catch { resolve({}); } });
 });
 
-function listFiles(dir, depth = 0, out = []) {
+function listFiles(root, dir = root, depth = 0, out = []) {
   if (depth > 3 || out.length > 400) return out;
   let entries = [];
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
@@ -218,57 +289,149 @@ function listFiles(dir, depth = 0, out = []) {
   for (const e of entries) {
     if (e.name.startsWith('.') || e.name === 'node_modules') continue;
     const p = path.join(dir, e.name);
-    out.push({ path: path.relative(WORKSPACE, p), dir: e.isDirectory() });
-    if (e.isDirectory()) listFiles(p, depth + 1, out);
+    out.push({ path: path.relative(root, p), dir: e.isDirectory() });
+    if (e.isDirectory()) listFiles(root, p, depth + 1, out);
   }
   return out;
 }
 
-function chat(req, res, { message, sessionId }) {
-  if (!message || typeof message !== 'string') { res.writeHead(400).end('message required'); return; }
-  if (busy) { res.writeHead(409).end('agent is busy'); return; }
-  busy = true;
-  const t0 = Date.now();
-  res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-cache' });
-  current = runClaude({
-    prompt: message, cwd: WORKSPACE, resume: sessionId,
-    onEvent: (ev) => res.write(JSON.stringify(ev) + '\n'),
-    onClose: (code) => {
-      busy = false; current = null;
-      if (Date.now() - t0 > 30000) notify('Agent finished', 'Your task is done.');
-      res.write(JSON.stringify({ type: 'done', code }) + '\n'); res.end();
-    },
+const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+const SANDBOX = "sandbox allow-scripts allow-forms allow-popups"; // served pages never get access to the app's origin
+
+// A background job run for webhooks, using the same slot pool as swarms.
+let jobs = readJson('jobs.json', []);
+function runJob(prompt, project) {
+  const job = { id: Date.now().toString(36), prompt: String(prompt).slice(0, 4000), project, status: 'queued', result: '', at: Date.now() };
+  jobs.unshift(job); jobs = jobs.slice(0, 30); writeJson('jobs.json', jobs);
+  swarm.acquire((release) => {
+    job.status = 'running'; let text = '';
+    runClaude({
+      prompt: job.prompt, cwd: path.join(wsOf(project), 'jobs', job.id), useMemory: true, project, source: 'webhook',
+      onEvent: (ev) => { if (ev.type === 'assistant') for (const c of ev.message.content || []) if (c.type === 'text' && c.text.trim()) text = c.text; if (ev.type === 'result' && ev.result) text = ev.result; },
+      onClose: (code) => { release(); job.status = code === 0 ? 'done' : 'failed'; job.result = (text || 'No output').slice(0, 4000); writeJson('jobs.json', jobs); notify('Webhook task finished', 'A webhook task has finished.'); },
+    });
   });
-  res.on('close', () => { if (current && current.exitCode === null) current.kill('SIGTERM'); });
+  return job;
+}
+let hook = readJson('hook.json', null);
+if (!hook) { hook = { secret: crypto.randomBytes(18).toString('hex') }; writeJson('hook.json', hook, 0o600); }
+let hookCount = { at: 0, n: 0 };
+
+// Stop everything and lock the app until the owner unlocks it.
+function killAll() {
+  locked = true; try { fs.writeFileSync(storeFile('locked'), '1'); } catch {}
+  for (const c of [...liveChildren]) { try { c.kill('SIGKILL'); } catch {} }
+  for (const x of swarm.list()) { const sw = swarm.get(x.id); if (sw) swarm.stopAll(sw); }
+  if (login && login.proc) { try { login.proc.kill(); } catch {} }
+  audit({ source: 'owner', tool: 'KILL', summary: 'kill switch pressed' });
 }
 
-const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+function chat(req, res, b, project) {
+  const { message, sessionId } = b;
+  if (!message || typeof message !== 'string') { res.writeHead(400).end('message required'); return; }
+  if (busy) { res.writeHead(409).end('agent is busy'); return; }
+  const role = ROLES[b.role] && b.role !== 'reviewer' ? b.role : undefined;
+  const cwd = wsOf(project);
+  busy = true;
+  const t0 = Date.now();
+  let lastText = '', bigSteps = 0;
+  res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
+  const send = (o) => { try { res.write(JSON.stringify(o) + '\n'); } catch {} };
+  const planFirst = !!b.planFirst;
+  const prompt = planFirst ? `Do NOT do the task yet and do not use tools. Reply with a short numbered plan (at most 6 steps), then one line on anything risky, slow or expensive. The user will approve or edit it first.\n\nTask: ${message}` : message;
+  current = runClaude({
+    prompt, cwd, resume: sessionId, role, useMemory: true, project, source: 'chat',
+    extraArgs: planFirst ? ['--tools', ''] : [], limits: { maxSteps: +b.maxSteps, maxMinutes: +b.maxMinutes },
+    onEvent: (ev) => {
+      if (ev.type === 'assistant') for (const c of ev.message.content || []) if (c.type === 'text' && c.text.trim()) lastText = c.text;
+      if (ev.type === 'result' && ev.result) lastText = ev.result;
+      send(planFirst && ev.type === 'assistant' ? { ...ev, plan: true } : ev);
+    },
+    onClose: (code, steps) => {
+      bigSteps = steps;
+      const finish = () => { busy = false; current = null; if (Date.now() - t0 > 30000) notify('Agent finished', 'Your task is done.'); send({ type: 'done', code }); res.end(); };
+      if (b.selfCheck && !planFirst && !locked && steps >= 5 && code === 0) {
+        send({ type: 'status', text: 'Reviewing the result…' });
+        let review = '';
+        current = runClaude({
+          prompt: `The user asked: ${message}\n\nThe agent replied: ${lastText.slice(0, 3000)}\n\nInspect the files and outputs in the current folder, run quick checks, and report only real problems with the file and the fix. Start with LGTM if there are none. At most 8 lines.`,
+          cwd, role: 'reviewer', project, source: 'self-check', limits: { maxSteps: 40, maxMinutes: 10 },
+          onEvent: (ev) => { if (ev.type === 'assistant') for (const c of ev.message.content || []) if (c.type === 'text' && c.text.trim()) review = c.text; if (ev.type === 'result' && ev.result) review = ev.result; },
+          onClose: () => { if (review) send({ type: 'review', text: review }); finish(); },
+        });
+      } else finish();
+    },
+  });
+  res.on('close', () => { if (current && current.exitCode === null && !res.writableEnded) current.kill('SIGTERM'); });
+}
+
+// Built-in one-tap starters (templates). Your own saved skills are stored in .agent/skills.json.
+const BUILTIN_SKILLS = [
+  { id: 'b-landing', name: 'Build a landing page', role: 'designer', prompt: 'Build a polished, mobile-first landing page for a business I will describe next. Ask me for the name and what it sells in one short question, then build index.html with real copy.' },
+  { id: 'b-csv', name: 'Analyze this CSV', role: 'ops', prompt: 'Analyze the spreadsheet I attached. Summarize what is in it, find the three most interesting patterns, flag bad data, and save a short report as report.md.' },
+  { id: 'b-week', name: 'Plan my week', role: 'writer', prompt: 'Help me plan my week. Ask me for my goals and fixed commitments in one short question, then write a day-by-day plan to week-plan.md.' },
+  { id: 'b-report', name: 'Write a weekly report', role: 'writer', prompt: 'Write my weekly report. Ask me what I did this week in one short question, then produce a clear report with Done, Next and Blockers sections in report.md.' },
+  { id: 'b-research', name: 'Research and summarize', role: 'researcher', prompt: 'Research a topic I will give you next. Use several sources, then write a one-page summary with source links to summary.md.' },
+  { id: 'b-review', name: 'Review my code', role: 'reviewer', prompt: 'Review the code in this folder. List real bugs and risks first, with file and fix, then small improvements.' },
+];
 
 http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     const P = url.pathname;
 
-    // Live preview of the workspace; the key in the URL keeps it out of reach without the password.
-    if (P.startsWith('/p/' + PREVIEW_KEY + '/') || P === '/p/' + PREVIEW_KEY) {
-      let rel = decodeURIComponent(P.slice(('/p/' + PREVIEW_KEY).length)) || '/';
-      let full = safePath(rel);
+    // Public webhook: other apps can send the agent a task. The secret in the URL is the key.
+    let m = P.match(/^\/hook\/([\w]+)$/);
+    if (m && req.method === 'POST') {
+      if (m[1] !== hook.secret) return res.writeHead(404).end();
+      if (locked) return res.writeHead(423).end('locked');
+      if (!(await loggedIn())) return res.writeHead(409).end('agent not connected to Claude');
+      const now = Date.now(); if (now - hookCount.at > 3600000) hookCount = { at: now, n: 0 };
+      if (++hookCount.n > 30) return res.writeHead(429).end('too many requests');
+      const b = await readBody(req);
+      if (!b.prompt || typeof b.prompt !== 'string') return res.writeHead(400).end('prompt required');
+      const job = runJob(b.prompt, projName(b.project)); audit({ source: 'webhook', tool: 'HOOK', summary: 'webhook task queued', project: job.project });
+      return json(res, 202, { id: job.id });
+    }
+
+    // Read-only shared results: no login, but only the exact file or folder that was shared.
+    m = P.match(/^\/s\/(\w+)(\/.*)?$/);
+    if (m) {
+      const sh = readJson('shares.json', {})[m[1]];
+      if (!sh || sh.expires < Date.now()) return res.writeHead(404).end('This link has expired.');
+      const root = safePath(sh.path, wsOf(sh.project)); if (!root || !fs.existsSync(root)) return res.writeHead(404).end('Not found');
+      let full = root;
+      if (fs.statSync(root).isDirectory()) { full = safePath(decodeURIComponent((m[2] || '/').replace(/^\//, '')), root); if (full && fs.existsSync(full) && fs.statSync(full).isDirectory()) full = path.join(full, 'index.html'); }
+      else if (m[2] && m[2] !== '/') return res.writeHead(404).end();
+      if (!full || !fs.existsSync(full) || !fs.statSync(full).isFile()) return res.writeHead(404).end('Not found');
+      res.writeHead(200, { 'Content-Type': mimeOf(full) + (/^(text|application\/json)/.test(mimeOf(full)) ? '; charset=utf-8' : ''), 'Content-Security-Policy': SANDBOX, 'Cache-Control': 'no-store' });
+      return fs.createReadStream(full).pipe(res);
+    }
+
+    // Live preview: /p/<key>/<project>/<path>
+    m = P.match(new RegExp('^/p/' + PREVIEW_KEY + '/([\\w-]+)(/.*)?$'));
+    if (m) {
+      const root = wsOf(m[1]);
+      let full = safePath(decodeURIComponent((m[2] || '/').replace(/^\//, '')), root);
       if (full && fs.existsSync(full) && fs.statSync(full).isDirectory()) full = path.join(full, 'index.html');
       if (!full || !fs.existsSync(full)) return res.writeHead(404).end('Not found');
-      res.writeHead(200, { 'Content-Type': mimeOf(full), 'Cache-Control': 'no-store' });
+      res.writeHead(200, { 'Content-Type': mimeOf(full), 'Cache-Control': 'no-store', 'Content-Security-Policy': SANDBOX });
       return fs.createReadStream(full).pipe(res);
     }
 
     if (P.startsWith('/api/')) {
       if (!authed(req)) return res.writeHead(401).end('unauthorized');
-      const M = req.method;
-      if (P === '/api/chat' && M === 'POST') return chat(req, res, await readBody(req));
+      const M = req.method; const project = projectOf(req, url); const root = wsOf(project);
+      if (P === '/api/unlock' && M === 'POST') { locked = false; try { fs.unlinkSync(storeFile('locked')); } catch {} audit({ source: 'owner', tool: 'UNLOCK', summary: 'app unlocked' }); return res.writeHead(204).end(); }
+      if (P === '/api/kill' && M === 'POST') { killAll(); return res.writeHead(204).end(); }
       if (P === '/api/status') {
         const l = login && { state: login.state, url: login.url, error: login.error, token: login.state === 'done' ? login.token : null };
-        return json(res, 200, { loggedIn: await loggedIn(), busy, browser: !process.env.NO_BROWSER, login: l, previewKey: PREVIEW_KEY, ntfy: !!NTFY_TOPIC,
-          usage: { runs: usage.runs, tokens: usage.tokens, costUsd: usage.costUsd, budget: TOKEN_BUDGET }, limits: { maxParallel: MAX_PARALLEL } });
+        return json(res, 200, { loggedIn: await loggedIn(), busy, locked, browser: !process.env.NO_BROWSER, login: l, previewKey: PREVIEW_KEY, ntfy: !!NTFY_TOPIC, project,
+          usage: { runs: usage.runs, tokens: usage.tokens, costUsd: usage.costUsd, budget: TOKEN_BUDGET }, limits: { maxParallel: MAX_PARALLEL, maxSteps: DEFAULT_STEPS, maxMinutes: DEFAULT_MINUTES } });
       }
-      if (P === '/api/auth/start' && M === 'POST') { loginStart(); return res.writeHead(204).end(); }
+      if (locked && ['/api/chat', '/api/swarm', '/api/schedules', '/api/auth/start'].includes(P) && M === 'POST') return res.writeHead(423).end('locked');
+      if (P === '/api/chat' && M === 'POST') return chat(req, res, await readBody(req), project);
+      if (P === '/api/auth/start' && M === 'POST') { loginStart(); audit({ source: 'owner', tool: 'LOGIN', summary: 'started Claude sign-in' }); return res.writeHead(204).end(); }
       if (P === '/api/auth/code' && M === 'POST') {
         const { code } = await readBody(req);
         if (!login || login.state !== 'waiting' || typeof code !== 'string' || !/^[\w#.\-]{4,600}$/.test(code.trim())) return res.writeHead(400).end('no login waiting or bad code');
@@ -277,10 +440,54 @@ http.createServer(async (req, res) => {
       }
       if (P === '/api/stop' && M === 'POST') { if (current) current.kill('SIGTERM'); return res.writeHead(204).end(); }
 
+      // projects
+      if (P === '/api/projects' && M === 'GET') { let l = []; try { l = fs.readdirSync(PROJECTS, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch {} return json(res, 200, l); }
+      if (P === '/api/projects' && M === 'POST') { const { name } = await readBody(req); if (!/^[\w-]{1,30}$/.test(name || '')) return res.writeHead(400).end('use letters, numbers, - or _'); wsOf(name); return res.writeHead(204).end(); }
+
+      // memory (per project)
+      if (P === '/api/memory') {
+        const f = path.join(root, '.agent', 'memory.md');
+        if (M === 'PUT') { const b = await readBody(req); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, String(b.text || '').slice(0, 20000)); return res.writeHead(204).end(); }
+        let t = ''; try { t = fs.readFileSync(f, 'utf8'); } catch {}
+        return json(res, 200, { text: t });
+      }
+
+      // skills + templates
+      if (P === '/api/skills' && M === 'GET') return json(res, 200, [...BUILTIN_SKILLS.map((x) => ({ ...x, builtin: true })), ...readJson('skills.json', [])]);
+      if (P === '/api/skills' && M === 'POST') {
+        const b = await readBody(req); const all = readJson('skills.json', []);
+        if (!b.name || !b.prompt || all.length >= 50) return res.writeHead(400).end('bad skill');
+        all.push({ id: 'u' + Date.now().toString(36), name: String(b.name).slice(0, 60), prompt: String(b.prompt).slice(0, 6000), role: ROLES[b.role] ? b.role : '' }); writeJson('skills.json', all);
+        return res.writeHead(204).end();
+      }
+      m = P.match(/^\/api\/skills\/(\w+)$/);
+      if (m && M === 'DELETE') { writeJson('skills.json', readJson('skills.json', []).filter((x) => x.id !== m[1])); return res.writeHead(204).end(); }
+
+      // secrets vault (names only)
+      if (P === '/api/secrets' && M === 'GET') return json(res, 200, Object.keys(secrets));
+      if (P === '/api/secrets' && M === 'POST') {
+        const { name, value } = await readBody(req);
+        if (!/^[A-Z][A-Z0-9_]{1,40}$/.test(name || '') || SECRET_BLOCK.test(name) || typeof value !== 'string' || value.length < 1 || value.length > 4000) return res.writeHead(400).end('bad name or value');
+        secrets[name] = value; writeJson('secrets.json', secrets, 0o600); audit({ source: 'owner', tool: 'SECRET', summary: 'saved secret ' + name });
+        return res.writeHead(204).end();
+      }
+      m = P.match(/^\/api\/secrets\/([A-Z0-9_]+)$/);
+      if (m && M === 'DELETE') { delete secrets[m[1]]; writeJson('secrets.json', secrets, 0o600); audit({ source: 'owner', tool: 'SECRET', summary: 'deleted secret ' + m[1] }); return res.writeHead(204).end(); }
+
+      // uploads (images, PDFs, spreadsheets) go to the project's uploads/ folder
+      if (P === '/api/upload' && M === 'POST') {
+        const name = path.basename(url.searchParams.get('name') || 'file').replace(/[^\w.\- ]/g, '_').slice(0, 80) || 'file';
+        const dir = path.join(root, 'uploads'); fs.mkdirSync(dir, { recursive: true });
+        const chunks = []; let n = 0;
+        for await (const c of req) { n += c.length; if (n > 15e6) return res.writeHead(413).end('file too large (15 MB max)'); chunks.push(c); }
+        fs.writeFileSync(path.join(dir, name), Buffer.concat(chunks));
+        return json(res, 200, { path: 'uploads/' + name });
+      }
+
       // files
-      if (P === '/api/files') return json(res, 200, listFiles(WORKSPACE));
+      if (P === '/api/files') return json(res, 200, listFiles(root));
       if (P === '/api/file') {
-        const full = safePath(url.searchParams.get('path'));
+        const full = safePath(url.searchParams.get('path'), root);
         if (!full || !fs.existsSync(full) || !fs.statSync(full).isFile()) return res.writeHead(404).end('not found');
         const headers = { 'Content-Type': mimeOf(full) };
         if (url.searchParams.get('dl')) headers['Content-Disposition'] = `attachment; filename="${path.basename(full).replace(/"/g, '')}"`;
@@ -292,11 +499,24 @@ http.createServer(async (req, res) => {
         res.writeHead(200, headers); return fs.createReadStream(full).pipe(res);
       }
       if (P === '/api/zip') {
-        const z = spawn('zip', ['-r', '-q', '-', '.', '-x', '.agent/*'], { cwd: WORKSPACE });
+        const z = spawn('zip', ['-r', '-q', '-', '.', '-x', '.agent/*'], { cwd: root });
         z.on('error', () => { if (!res.headersSent) res.writeHead(500).end('zip not installed'); });
-        res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="workspace.zip"' });
+        res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${project}.zip"` });
         return z.stdout.pipe(res);
       }
+
+      // read-only share links
+      if (P === '/api/shares' && M === 'GET') { const all = readJson('shares.json', {}); return json(res, 200, Object.entries(all).filter(([, v]) => v.expires > Date.now()).map(([id, v]) => ({ id, ...v }))); }
+      if (P === '/api/shares' && M === 'POST') {
+        const b = await readBody(req); const full = safePath(b.path, root);
+        if (!full || !fs.existsSync(full)) return res.writeHead(404).end('not found');
+        const all = readJson('shares.json', {}); const id = crypto.randomBytes(16).toString('hex');
+        all[id] = { project, path: path.relative(root, full), created: Date.now(), expires: Date.now() + Math.min(30, Math.max(1, +b.days || 7)) * 864e5 };
+        writeJson('shares.json', all, 0o600); audit({ source: 'owner', tool: 'SHARE', summary: 'shared ' + all[id].path, project });
+        return json(res, 200, { id, url: `/s/${id}/` });
+      }
+      m = P.match(/^\/api\/shares\/(\w+)$/);
+      if (m && M === 'DELETE') { const all = readJson('shares.json', {}); delete all[m[1]]; writeJson('shares.json', all, 0o600); return res.writeHead(204).end(); }
 
       // browser
       if (P === '/api/screen') {
@@ -314,10 +534,10 @@ http.createServer(async (req, res) => {
         const b = await readBody(req);
         if (!b.goal || typeof b.goal !== 'string') return res.writeHead(400).end('goal required');
         if (!(await loggedIn())) return res.writeHead(401).end('connect Claude first');
-        return json(res, 200, swarm.view(swarm.create(b.goal, b.maxWorkers)));
+        return json(res, 200, swarm.view(swarm.create(b.goal, b.maxWorkers, root, project)));
       }
       if (P === '/api/swarms') return json(res, 200, swarm.list());
-      let m = P.match(/^\/api\/swarm\/(\w+)(?:\/(stop)|\/worker\/(\d+)\/(stop|retry))?$/);
+      m = P.match(/^\/api\/swarm\/(\w+)(?:\/(stop)|\/worker\/(\d+)\/(stop|retry))?$/);
       if (m) {
         const sw = swarm.get(m[1]); if (!sw) return res.writeHead(404).end('no such swarm');
         if (M === 'POST' && m[2]) swarm.stopAll(sw);
@@ -326,11 +546,11 @@ http.createServer(async (req, res) => {
       }
 
       // schedules
-      if (P === '/api/schedules' && M === 'GET') return json(res, 200, schedules.map(({ id, name, prompt, kind, hhmm, minutes, tz, lastAt, lastResult, running }) => ({ id, name, prompt, kind, hhmm, minutes, tz, lastAt, lastResult, running })));
+      if (P === '/api/schedules' && M === 'GET') return json(res, 200, schedules.map(({ id, name, prompt, kind, hhmm, minutes, tz, lastAt, lastResult, running, project: pj }) => ({ id, name, prompt, kind, hhmm, minutes, tz, lastAt, lastResult, running, project: pj })));
       if (P === '/api/schedules' && M === 'POST') {
         const b = await readBody(req);
         if (!b.prompt || typeof b.prompt !== 'string' || schedules.length >= 20) return res.writeHead(400).end('bad schedule');
-        const sc = { id: Date.now().toString(36), name: String(b.name || b.prompt).slice(0, 60), prompt: b.prompt.slice(0, 4000), created: Date.now(), kind: b.kind === 'every' ? 'every' : 'daily' };
+        const sc = { id: Date.now().toString(36), name: String(b.name || b.prompt).slice(0, 60), prompt: b.prompt.slice(0, 4000), created: Date.now(), project, kind: b.kind === 'every' ? 'every' : 'daily' };
         if (sc.kind === 'every') sc.minutes = Math.max(15, parseInt(b.minutes, 10) || 60);
         else { if (!/^\d\d:\d\d$/.test(b.hhmm || '') || !localParts(b.tz)) return res.writeHead(400).end('bad time'); sc.hhmm = b.hhmm; sc.tz = b.tz; }
         schedules.push(sc); saveSchedules();
@@ -338,13 +558,27 @@ http.createServer(async (req, res) => {
       }
       m = P.match(/^\/api\/schedules\/(\w+)$/);
       if (m && M === 'DELETE') { schedules = schedules.filter((x) => x.id !== m[1]); saveSchedules(); return res.writeHead(204).end(); }
+
+      // webhook info, usage history, audit log
+      if (P === '/api/hook' && M === 'GET') return json(res, 200, { path: '/hook/' + hook.secret, jobs });
+      if (P === '/api/hook/rotate' && M === 'POST') { hook = { secret: crypto.randomBytes(18).toString('hex') }; writeJson('hook.json', hook, 0o600); return json(res, 200, { path: '/hook/' + hook.secret }); }
+      if (P === '/api/usage-days') {
+        const out = []; for (let i = 13; i >= 0; i--) { const d = new Date(Date.now() - i * 864e5).toISOString().slice(0, 10); out.push({ d, runs: (days[d] || {}).runs || 0, tokens: (days[d] || {}).tokens || 0 }); }
+        return json(res, 200, out);
+      }
+      if (P === '/api/audit') {
+        const q = (url.searchParams.get('q') || '').toLowerCase();
+        let lines = []; try { lines = fs.readFileSync(storeFile('audit.jsonl'), 'utf8').split('\n').filter(Boolean).slice(-3000); } catch {}
+        const out = []; for (let i = lines.length - 1; i >= 0 && out.length < 150; i--) { if (!q || lines[i].toLowerCase().includes(q)) { try { out.push(JSON.parse(lines[i])); } catch {} } }
+        return json(res, 200, out);
+      }
       return res.writeHead(404).end();
     }
 
     // static UI
     const file = path.join(PUBLIC, P === '/' ? 'index.html' : path.normalize(P));
     if (!file.startsWith(PUBLIC) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return res.writeHead(404).end();
-    res.writeHead(200, { 'Content-Type': mimeOf(file) });
+    res.writeHead(200, { 'Content-Type': mimeOf(file) + (/^text|javascript/.test(mimeOf(file)) ? '; charset=utf-8' : ''), ...(P === '/sw.js' ? { 'Service-Worker-Allowed': '/' } : {}) });
     fs.createReadStream(file).pipe(res);
   } catch (e) {
     console.error('request failed:', e.message);
