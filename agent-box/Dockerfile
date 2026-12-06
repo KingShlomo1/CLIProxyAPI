@@ -10,7 +10,7 @@ ENV HOME=/home/node CHROME_PATH=/usr/bin/chromium
 WORKDIR /app
 # Let the agent drive the same Chromium that the UI streams (CDP on 127.0.0.1:9222)
 RUN claude mcp add --scope user playwright -- npx -y @playwright/mcp@latest --cdp-endpoint http://127.0.0.1:9222
-COPY --chown=node:node server.js ./
+COPY --chown=node:node server.js swarm.js roles.js ./
 COPY --chown=node:node public ./public
 USER root
 COPY entrypoint.sh /entrypoint.sh
