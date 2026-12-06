@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>My Agent</title>
+<style>
+ body{margin:0;font:15px system-ui;background:#0f1115;color:#e6e6e6;display:flex;height:100vh}
+ #chat{flex:1;display:flex;flex-direction:column;min-width:0}
+ #log{flex:1;overflow:auto;padding:16px}
+ .m{margin:8px 0;white-space:pre-wrap;word-break:break-word}
+ .u{color:#8ab4ff}.t{color:#8a8f98;font:13px monospace}
+ form{display:flex;gap:8px;padding:12px;border-top:1px solid #222}
+ textarea{flex:1;background:#181b22;color:inherit;border:1px solid #333;border-radius:8px;padding:10px;resize:none}
+ button{background:#3b6cff;color:#fff;border:0;border-radius:8px;padding:0 18px}
+ aside{width:260px;border-left:1px solid #222;padding:12px;overflow:auto;font:13px monospace}
+ @media(max-width:700px){aside{display:none}}
+</style></head><body>
+<div id="chat"><div id="log"></div>
+<form id="f"><textarea id="in" rows="2" placeholder="Tell the agent what to do…"></textarea><button>Send</button></form></div>
+<aside><b>Its computer</b><pre id="files"></pre></aside>
+<script>
+let token = localStorage.token || (localStorage.token = prompt('Access token'));
+let sessionId = localStorage.session || '';
+const log = document.getElementById('log'), input = document.getElementById('in');
+const H = () => ({ Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' });
+function add(cls, text){ const d=document.createElement('div'); d.className='m '+cls; d.textContent=text; log.append(d); log.scrollTop=log.scrollHeight; return d; }
+async function files(){ const r=await fetch('/api/files',{headers:H()}); if(r.status==401){localStorage.removeItem('token');location.reload();return;} document.getElementById('files').textContent=(await r.json()).join('\n'); }
+function handle(ev){
+  if(ev.session_id){ sessionId=ev.session_id; localStorage.session=sessionId; }
+  if(ev.type==='assistant') for(const c of ev.message.content){
+    if(c.type==='text') add('', c.text);
+    if(c.type==='tool_use') add('t', '⚙ '+c.name+' '+JSON.stringify(c.input).slice(0,200));
+  }
+  if(ev.type==='stderr') add('t', ev.text);
+}
+document.getElementById('f').onsubmit = async (e) => {
+  e.preventDefault(); const message=input.value.trim(); if(!message) return; input.value=''; add('u','› '+message);
+  const r = await fetch('/api/chat',{method:'POST',headers:H(),body:JSON.stringify({message,sessionId})});
+  if(!r.ok){ add('t', r.status+' '+await r.text()); return; }
+  const rd=r.body.getReader(), dec=new TextDecoder(); let buf='';
+  for(;;){ const {done,value}=await rd.read(); if(done) break; buf+=dec.decode(value,{stream:true});
+    let i; while((i=buf.indexOf('\n'))>=0){ const line=buf.slice(0,i); buf=buf.slice(i+1); if(line.trim()) try{handle(JSON.parse(line))}catch{} } }
+  files();
+};
+input.onkeydown = (e) => { if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); document.getElementById('f').requestSubmit(); } };
+files();
+</script></body></html>
