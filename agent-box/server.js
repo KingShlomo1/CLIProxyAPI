@@ -13,6 +13,55 @@ if (!TOKEN) { console.error('AGENT_TOKEN is required'); process.exit(1); }
 fs.mkdirSync(WORKSPACE, { recursive: true });
 
 let busy = false; // one run at a time
+let current = null; // running chat child process
+
+// ---- Subscription login, driven in-app through a pseudo-terminal (`claude setup-token`) ----
+const TOKEN_FILE = path.join(process.env.HOME || '.', '.claude-oauth-token');
+if (!process.env.CLAUDE_CODE_OAUTH_TOKEN && fs.existsSync(TOKEN_FILE)) {
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
+}
+const stripAnsi = (t) => t.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/\r/g, '');
+let login = null; // { proc, out, url, token, state: starting|waiting|done|failed, error }
+function loginStart() {
+  if (login && login.proc && login.state !== 'done' && login.state !== 'failed') { try { login.proc.kill(); } catch {} }
+  const proc = spawn('script', ['-qfec', 'stty cols 1000; claude setup-token', '/dev/null'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const L = { proc, out: '', url: null, token: null, state: 'starting', error: null };
+  login = L;
+  const onData = (d) => {
+    L.out += d;
+    const clean = stripAnsi(L.out);
+    const tok = clean.match(/sk-ant-oat\d*-[\w-]+/);
+    if (tok) {
+      L.token = tok[0]; L.state = 'done';
+      process.env.CLAUDE_CODE_OAUTH_TOKEN = L.token; authCache.at = 0;
+      try { fs.writeFileSync(TOKEN_FILE, L.token, { mode: 0o600 }); } catch (e) { console.error('token save failed'); }
+      try { proc.kill(); } catch {}
+      return;
+    }
+    const url = clean.match(/https:\/\/[^\s]*oauth\/authorize[^\s]*/);
+    if (url && !L.url) { L.url = url[0]; L.state = 'waiting'; }
+  };
+  proc.stdout.on('data', onData);
+  proc.stderr.on('data', onData);
+  proc.on('error', (e) => { L.state = 'failed'; L.error = String(e.message); });
+  proc.on('close', () => {
+    if (L.state === 'done') return;
+    L.state = 'failed';
+    const lines = stripAnsi(L.out).split('\n').map((x) => x.trim()).filter(Boolean);
+    L.error = lines[lines.length - 1] || 'Login did not finish';
+  });
+}
+let authCache = { at: 0, ok: false };
+function loggedIn() {
+  return new Promise((resolve) => {
+    if (Date.now() - authCache.at < 5000) return resolve(authCache.ok);
+    let out = '';
+    const c = spawn(CLAUDE_BIN, ['auth', 'status', '--json'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    c.stdout.on('data', (d) => { out += d; });
+    c.on('error', () => resolve(false));
+    c.on('close', () => { let ok = false; try { ok = !!JSON.parse(out).loggedIn; } catch {} authCache = { at: Date.now(), ok }; resolve(ok); });
+  });
+}
 
 // ---- Live browser: headless Chromium with a CDP port the agent also drives (via Playwright MCP) ----
 const CDP = 'http://127.0.0.1:9222';
@@ -73,10 +122,11 @@ function chat(req, res, { message, sessionId }) {
   const args = ['-p', message, '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions'];
   if (sessionId && /^[\w-]+$/.test(sessionId)) args.push('--resume', sessionId);
   const child = spawn(CLAUDE_BIN, args, { cwd: WORKSPACE, stdio: ['ignore', 'pipe', 'pipe'] });
+  current = child;
   child.stdout.pipe(res, { end: false });
   child.stderr.on('data', (d) => res.write(JSON.stringify({ type: 'stderr', text: String(d) }) + '\n'));
   child.on('error', (e) => res.write(JSON.stringify({ type: 'stderr', text: String(e) }) + '\n'));
-  child.on('close', (code) => { busy = false; res.write(JSON.stringify({ type: 'done', code }) + '\n'); res.end(); });
+  child.on('close', (code) => { busy = false; current = null; res.write(JSON.stringify({ type: 'done', code }) + '\n'); res.end(); });
   res.on('close', () => { if (child.exitCode === null) child.kill('SIGTERM'); });
 }
 
@@ -85,6 +135,20 @@ http.createServer(async (req, res) => {
   if (url.pathname.startsWith('/api/')) {
     if (!authed(req)) { res.writeHead(401).end('unauthorized'); return; }
     if (url.pathname === '/api/chat' && req.method === 'POST') return chat(req, res, await readBody(req));
+    if (url.pathname === '/api/status') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      const l = login && { state: login.state, url: login.url, error: login.error, token: login.state === 'done' ? login.token : null };
+      return res.end(JSON.stringify({ loggedIn: await loggedIn(), busy, browser: !process.env.NO_BROWSER, login: l }));
+    }
+    if (url.pathname === '/api/auth/start' && req.method === 'POST') { loginStart(); return res.writeHead(204).end(); }
+    if (url.pathname === '/api/auth/code' && req.method === 'POST') {
+      const { code } = await readBody(req);
+      if (!login || login.state !== 'waiting' || typeof code !== 'string' || !/^[\w#.\-]{4,600}$/.test(code.trim())) return res.writeHead(400).end('no login waiting or bad code');
+      login.proc.stdin.write(code.trim() + '\r');
+      authCache.at = 0;
+      return res.writeHead(204).end();
+    }
+    if (url.pathname === '/api/stop' && req.method === 'POST') { if (current) current.kill('SIGTERM'); return res.writeHead(204).end(); }
     if (url.pathname === '/api/files') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify(listFiles(WORKSPACE)));
