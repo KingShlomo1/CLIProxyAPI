@@ -10,12 +10,12 @@
  form{display:flex;gap:8px;padding:12px;border-top:1px solid #222}
  textarea{flex:1;background:#181b22;color:inherit;border:1px solid #333;border-radius:8px;padding:10px;resize:none}
  button{background:#3b6cff;color:#fff;border:0;border-radius:8px;padding:0 18px}
- aside{width:260px;border-left:1px solid #222;padding:12px;overflow:auto;font:13px monospace}
+ aside{width:380px;border-left:1px solid #222;padding:12px;overflow:auto;font:13px monospace}
  @media(max-width:700px){aside{display:none}}
 </style></head><body>
 <div id="chat"><div id="log"></div>
 <form id="f"><textarea id="in" rows="2" placeholder="Tell the agent what to do…"></textarea><button>Send</button></form></div>
-<aside><b>Its computer</b><pre id="files"></pre></aside>
+<aside><b>Its browser</b><img id="screen" style="width:100%;border:1px solid #333;margin:6px 0;min-height:60px"><b>Its files</b><pre id="files"></pre></aside>
 <script>
 let token = localStorage.token || (localStorage.token = prompt('Access token'));
 let sessionId = localStorage.session || '';
@@ -42,4 +42,11 @@ document.getElementById('f').onsubmit = async (e) => {
 };
 input.onkeydown = (e) => { if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); document.getElementById('f').requestSubmit(); } };
 files();
+const screen = document.getElementById('screen');
+async function refreshScreen(){
+  try{ const r=await fetch('/api/screen',{headers:H()}); if(r.ok){ const u=URL.createObjectURL(await r.blob()); const old=screen.src; screen.src=u; if(old.startsWith('blob:')) URL.revokeObjectURL(old); } }catch{}
+  setTimeout(refreshScreen, document.hidden ? 5000 : 1500);
+}
+refreshScreen();
+setInterval(files, 10000);
 </script></body></html>

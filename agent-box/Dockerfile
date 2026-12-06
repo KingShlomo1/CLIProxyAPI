@@ -8,8 +8,11 @@ RUN echo "node ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/node
 USER node
 ENV HOME=/home/node CHROME_PATH=/usr/bin/chromium
 WORKDIR /app
+# Let the agent drive the same Chromium that the UI streams (CDP on 127.0.0.1:9222)
+RUN claude mcp add --scope user playwright -- npx -y @playwright/mcp@latest --cdp-endpoint http://127.0.0.1:9222
 COPY --chown=node:node server.js ./
 COPY --chown=node:node public ./public
-RUN mkdir -p /home/node/workspace /home/node/.claude
+USER root
+COPY entrypoint.sh /entrypoint.sh
 EXPOSE 3000
-CMD ["node", "server.js"]
+CMD ["/entrypoint.sh"]

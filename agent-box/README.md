@@ -20,3 +20,14 @@ Headless alternative: run `claude setup-token` on any machine and put the result
 - Conversations resume via Claude Code's session id, kept in your browser.
 - For remote access, put Cloudflare Tunnel or Tailscale in front. Never expose port 3000 openly.
 - Subscription use: this is for your own personal use. Don't share the login or offer it to others as a service. Anthropic's terms for subscriptions and automated use apply.
+
+## Live browser view
+The container runs a headless Chromium. The agent controls it through the Playwright MCP server (pre-registered in the image), and the side panel in the chat page shows a refreshing screenshot of it. The view is read-only. Set `NO_BROWSER=1` to disable it.
+
+## Deploy as a web app (Render)
+1. Run `claude setup-token` on any computer where you're logged into Claude, and copy the token.
+2. In Render: New → Blueprint → pick this repo. It reads `render.yaml` (service in `agent-box/`).
+3. When prompted, paste the token as `CLAUDE_CODE_OAUTH_TOKEN`. `AGENT_TOKEN` is generated for you; read it under the service's Environment tab.
+4. Open the `onrender.com` URL and enter the `AGENT_TOKEN`.
+
+Costs: the `standard` plan plus a 5 GB disk is a paid service. The chat is protected only by `AGENT_TOKEN`, so keep it long and secret.
