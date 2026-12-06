@@ -1,0 +1,12 @@
+name: Keep agent awake
+# Pings the Render free-plan service so it doesn't spin down after 15 minutes idle.
+# Scheduled workflows only run from the default branch.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsS --max-time 60 https://my-agent-82r8.onrender.com/index.html -o /dev/null

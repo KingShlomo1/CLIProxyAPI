@@ -1,0 +1,16 @@
+services:
+  agent:
+    build: .
+    ports: ["127.0.0.1:3000:3000"]   # local only; put a tunnel/reverse proxy in front for remote access
+    environment:
+      AGENT_TOKEN: ${AGENT_TOKEN:?set AGENT_TOKEN in .env}
+      # Optional: long-lived subscription token from `claude setup-token`
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      WORKSPACE: /home/node/workspace
+    volumes:
+      - agent-home:/home/node/.claude      # keeps the Claude login
+      - agent-workspace:/home/node/workspace  # the agent's "disk"
+    restart: unless-stopped
+volumes:
+  agent-home:
+  agent-workspace:
