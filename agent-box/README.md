@@ -31,3 +31,22 @@ The container runs a headless Chromium. The agent controls it through the Playwr
 4. Open the `onrender.com` URL and enter the `AGENT_TOKEN`.
 
 Costs: the `standard` plan plus a 5 GB disk is a paid service. The chat is protected only by `AGENT_TOKEN`, so keep it long and secret.
+
+## Features
+- **Chat** with tool calls shown as readable cards ("edited index.html", "ran npm test"), markdown, code blocks with Copy, saved chats, Stop, suggestion chips, light and dark themes, and voice input where the browser supports it.
+- **Swarm**: one goal, a lead agent plans 2-6 sub-tasks, workers run as separate Claude Code processes in their own folders under `swarm/<id>/`, and the lead merges the result. Tasks can depend on earlier ones (a reviewer waits for the coder). Each card has Stop and Retry. Workers share a pool of `MAX_PARALLEL` slots.
+- **Files**: tap to preview, download one file, or download the whole workspace as a zip.
+- **Live preview**: shows any HTML page the agent built, in a sandboxed frame.
+- **Take-over browser**: tap the live browser to click, and type or press keys, for example to log in for it. Needs the browser on.
+- **Plans**: scheduled tasks (daily at a time, or every N minutes), run while the server is awake.
+- **Notifications**: set `NTFY_TOPIC` and subscribe to that topic in the ntfy app for phone push when long tasks, swarms and schedules finish (the message never contains task content). The page can also raise a browser notification while it is open.
+
+## Settings (environment variables)
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAX_PARALLEL` | 2 (1 if `NO_BROWSER`) | Claude processes at once. Each needs roughly 300-500 MB of RAM. |
+| `TOKEN_BUDGET` | 3000000 | Workers stop starting after this many tokens since server start. |
+| `NTFY_TOPIC` | none | ntfy.sh topic for push notifications. |
+| `NO_BROWSER` | unset | Set to 1 to turn the browser off. |
+
+Swarms realistically need the paid plan: several Claude processes plus Chromium don't fit in 512 MB. Swarm boards and plans live in memory or on the workspace disk, so without a disk they reset when the server restarts.

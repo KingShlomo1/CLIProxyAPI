@@ -1,5 +1,5 @@
 FROM node:22-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get install -y --no-install-recommends zip \
     git curl python3 python3-pip chromium ripgrep jq sudo \
     && rm -rf /var/lib/apt/lists/*
 RUN npm install -g @anthropic-ai/claude-code

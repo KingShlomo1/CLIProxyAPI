@@ -10,6 +10,10 @@ services:
         generateValue: true  # the password for the chat page; see it in the Render dashboard
       - key: CLAUDE_CODE_OAUTH_TOKEN
         sync: false          # paste the output of `claude setup-token` in the dashboard
+      - key: MAX_PARALLEL
+        value: "2"
+      - key: NTFY_TOPIC
+        sync: false          # optional: your ntfy.sh topic for phone push
     disk:
       name: agent-workspace
       mountPath: /home/node/workspace
